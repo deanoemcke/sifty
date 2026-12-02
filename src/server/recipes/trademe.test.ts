@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Listing, ProviderCooldownStore } from '../../lib/recipes/base';
+import { isRootMarketplaceSearchUrl } from '../../lib/recipes/trademeSearchUrl';
 import { aiJSON } from '../ai';
 import { closeAllPooledBrowsersAsync } from '../browserPool';
 import { ROOT_SEARCH_COMBINED_RESULT_THRESHOLD, ROOT_SEARCH_RESULT_THRESHOLD } from '../constants';
@@ -20,7 +21,6 @@ import {
   extractImplicitFilters,
   fetchSearchPage1Async,
   fetchSingleListingDetailAsync,
-  isRootMarketplaceSearchUrl,
   mapReserveState,
   PAGER_CLICK_TIMEOUT_MS,
   PAGER_NEXT_SELECTOR,
@@ -1197,6 +1197,16 @@ describe('fetchSearchPage1Async', () => {
     await expect(
       fetchSearchPage1Async('https://www.trademe.co.nz/a/marketplace/search?search_string=lamp')
     ).rejects.toThrow('redirected');
+  });
+
+  it('accepts a category search whose API request has no search_string', async () => {
+    resetPageQueue(redirectedToHomePage({ TotalCount: 7, PageSize: 22, List: [] }));
+
+    const result = await fetchSearchPage1Async(
+      'https://www.trademe.co.nz/a/marketplace/computers/search?search_string=lamp'
+    );
+
+    expect(result.totalCount).toBe(7);
   });
 
   it('accepts a root search that never had a search_string', async () => {

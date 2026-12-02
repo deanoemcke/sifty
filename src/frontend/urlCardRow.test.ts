@@ -478,3 +478,18 @@ describe('createUrlCard — invalid-URL rejection surfaces an error', () => {
     expect(card.dom.statusElement.classList.contains('hidden')).toBe(true);
   });
 });
+
+describe('renderUrlRowMode — saved root TradeMe link', () => {
+  it('does not offer a clickable link carrying price_max', () => {
+    const card = createUrlCard(vi.fn().mockResolvedValue(undefined));
+    const savedUrl =
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&price_max=100&condition=used';
+    card.dom.input.value = savedUrl;
+    urlCardData(card).searchedUrl = savedUrl;
+
+    renderUrlRowMode(card);
+
+    expect(card.dom.linkElement.classList.contains('hidden')).toBe(false);
+    expect(card.dom.linkElement.href).not.toContain('price_max');
+  });
+});

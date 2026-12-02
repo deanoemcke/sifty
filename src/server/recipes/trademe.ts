@@ -14,6 +14,10 @@ import type {
   ReserveStatus,
 } from '../../lib/recipes/base';
 import { requirePattern } from '../../lib/recipes/metadata';
+import {
+  isRootMarketplaceSearchUrl,
+  toLoadableSearchUrl,
+} from '../../lib/recipes/trademeSearchUrl';
 import { hashFingerprintParts } from '../alerts';
 import { getSharedBrowserAsync } from '../browserPool';
 import {
@@ -401,13 +405,13 @@ export const PAGER_CLICK_TIMEOUT_MS = 5000;
 // slots into a predictable ceiling.
 export const PAGINATION_MAX_DURATION_MS = 60000;
 
+type SearchPage = { listings: Listing[]; totalCount: number; pageSize: number };
+
 // Returns both the eventual result and an explicit `cancel` handle so a caller
 // that abandons the wait early (e.g. the pager click that triggered it threw)
 // can unregister the listener and clear the timer immediately, rather than
 // leaving both live for up to 12s — see the pagination loop in
 // runQuickSearchAsync below, which is the only caller that needs `cancel`.
-type SearchPage = { listings: Listing[]; totalCount: number; pageSize: number };
-
 function waitForSearchApiResponseAsync(page: Page): {
   promise: Promise<SearchPage & { apiRequestUrl: string | null }>;
   cancel: () => void;
@@ -443,14 +447,6 @@ function waitForSearchApiResponseAsync(page: Page): {
   };
 }
 
-export function toLoadableSearchUrl(searchUrl: string): string {
-  if (!isRootMarketplaceSearchUrl(searchUrl)) return searchUrl;
-  const url = new URL(searchUrl);
-  url.searchParams.delete('price_max');
-  url.hash = '';
-  return url.toString();
-}
-
 // TradeMe can redirect a root search to the home page, whose results would
 // otherwise be accepted as the search's own.
 export function isRedirectedSearchResponse(searchUrl: string, apiRequestUrl: string): boolean {
@@ -469,7 +465,7 @@ export async function loadFirstSearchPageAsync(page: Page, searchUrl: string): P
   });
   const { apiRequestUrl, ...searchPage } = await promise;
   if (apiRequestUrl !== null && isRedirectedSearchResponse(searchUrl, apiRequestUrl)) {
-    throw new Error(`TradeMe redirected the search away from ${searchUrl}`);
+    throw new Error(`TradeMe redirected the search away from its results at ${searchUrl}`);
   }
   return searchPage;
 }
@@ -595,15 +591,9 @@ export function buildRootMarketplaceSearchUrl(
 
 // TradeMe's categoryless "general" search API silently ignores price_max
 // (live-verified against production: a $200 max returned listings up to
-// $3,000), while its category-scoped search enforces it correctly. Used to
-// scope the defensive price-ceiling filter in runQuickSearchAsync to only
-// the broken URL shape, matching what buildRootMarketplaceSearchUrl builds.
-export function isRootMarketplaceSearchUrl(url: string): boolean {
-  return new URL(url).pathname === '/a/marketplace/search';
-}
-
-// Searches saved before the fragment was introduced still carry price_max.
-// Null means no filtering is applied.
+// $3,000), while its category-scoped search enforces it correctly, so only a
+// root search is filtered here. Searches saved before the fragment was
+// introduced still carry price_max. Null means no filtering is applied.
 function rootMarketplacePriceCeiling(searchUrl: string): number | null {
   if (!isRootMarketplaceSearchUrl(searchUrl)) return null;
   const raw =
