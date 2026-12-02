@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Listing, ProviderCooldownStore } from '../../lib/recipes/base';
+import { isRootMarketplaceSearchUrl } from '../../lib/recipes/trademeSearchUrl';
 import { aiJSON } from '../ai';
 import { closeAllPooledBrowsersAsync } from '../browserPool';
 import { ROOT_SEARCH_COMBINED_RESULT_THRESHOLD, ROOT_SEARCH_RESULT_THRESHOLD } from '../constants';
@@ -20,7 +21,6 @@ import {
   extractImplicitFilters,
   fetchSearchPage1Async,
   fetchSingleListingDetailAsync,
-  isRootMarketplaceSearchUrl,
   mapReserveState,
   PAGER_CLICK_TIMEOUT_MS,
   PAGER_NEXT_SELECTOR,
@@ -65,6 +65,8 @@ const {
   delayedClickResponse,
   getLastClickThroughPageListenerCount,
   getLastClickThroughPageClickCalls,
+  redirectedToHomePage,
+  loadedPageUrls,
 } = vi.hoisted(() => {
   const queue: unknown[] = [];
   // Sentinel pushed into the page queue (via resetPageQueue) to simulate a network/timeout
@@ -106,14 +108,25 @@ const {
   // couldn't fail a test on a typo'd selector or dropped timeout.
   let lastClickThroughPageClickCalls: Array<{ selector: string; options?: unknown }> = [];
 
+  const loadedUrls: string[] = [];
+
+  function searchApiUrlFor(pageUrl: string) {
+    return `https://api.trademe.co.nz/v1/search/general.json${new URL(pageUrl).search}`;
+  }
+
+  function redirectedToHomePage(data: unknown) {
+    return { __redirectedData: data };
+  }
+
   function makeClickThroughPage(steps: unknown[]) {
     let stepIndex = 0;
+    let loadedPageUrl = '';
     const handlers: Array<(r: unknown) => void> = [];
     lastClickThroughPageHandlers = handlers;
     lastClickThroughPageClickCalls = [];
     const fireResponse = (data: unknown) => {
       const response = {
-        url: () => 'https://api.trademe.co.nz/v1/search/general.json',
+        url: () => searchApiUrlFor(loadedPageUrl),
         status: () => 200,
         json: async () => data,
       };
@@ -142,7 +155,11 @@ const {
         const index = handlers.indexOf(h);
         if (index !== -1) handlers.splice(index, 1);
       },
-      goto: consumeStep,
+      goto: async (pageUrl: string) => {
+        loadedUrls.push(pageUrl);
+        loadedPageUrl = pageUrl;
+        return consumeStep();
+      },
       click: async (selector: string, options?: unknown) => {
         lastClickThroughPageClickCalls.push({ selector, options });
         return consumeStep();
@@ -165,16 +182,17 @@ const {
     },
   };
 
-  function makePage(data: unknown) {
+  function makePage(data: unknown, redirectApiUrl?: string) {
     const handlers: Array<(r: unknown) => void> = [];
     return {
       on: (_: string, h: (r: unknown) => void) => {
         handlers.push(h);
       },
       off: () => {},
-      goto: async () => {
+      goto: async (pageUrl: string) => {
+        loadedUrls.push(pageUrl);
         const response = {
-          url: () => 'https://api.trademe.co.nz/v1/search/general.json',
+          url: () => redirectApiUrl ?? searchApiUrlFor(pageUrl),
           status: () => 200,
           json: async () => data,
         };
@@ -237,6 +255,9 @@ const {
           (next as { __clickThroughSteps: unknown[] }).__clickThroughSteps
         );
       }
+      if (next && typeof next === 'object' && '__redirectedData' in next) {
+        return makePage(next.__redirectedData, 'https://api.trademe.co.nz/v1/search/general.json');
+      }
       return makePage(next ?? {});
     },
     resetPageQueue: (...items: unknown[]) => {
@@ -251,6 +272,8 @@ const {
     delayedClickResponse,
     getLastClickThroughPageListenerCount: () => lastClickThroughPageHandlers?.length ?? 0,
     getLastClickThroughPageClickCalls: () => lastClickThroughPageClickCalls,
+    redirectedToHomePage,
+    loadedPageUrls: loadedUrls,
   };
 });
 
@@ -1073,6 +1096,13 @@ describe('extractImplicitFilters', () => {
   it('returns empty array for invalid URL', () => {
     expect(extractImplicitFilters('not a url')).toEqual([]);
   });
+
+  it('shows the ceiling carried in a root search fragment as Price Max', () => {
+    const filters = extractImplicitFilters(
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp#maxPrice=250'
+    );
+    expect(filters).toContainEqual(['Price Max', '$250']);
+  });
 });
 
 // ── buildTrademeUrl ───────────────────────────────────────────────────────────
@@ -1157,6 +1187,73 @@ describe('fetchSearchPage1Async', () => {
     expect(result.pageSize).toBe(25);
     expect(result.listings).toHaveLength(1);
   });
+
+  it('rejects when TradeMe redirects a root search away from its search_string', async () => {
+    resetPageQueue(redirectedToHomePage({ TotalCount: 324000, PageSize: 22, List: [] }));
+
+    await expect(
+      fetchSearchPage1Async('https://www.trademe.co.nz/a/marketplace/search?search_string=lamp')
+    ).rejects.toThrow('redirected');
+  });
+
+  it('accepts a category search whose API request has no search_string', async () => {
+    resetPageQueue(redirectedToHomePage({ TotalCount: 7, PageSize: 22, List: [] }));
+
+    const result = await fetchSearchPage1Async(
+      'https://www.trademe.co.nz/a/marketplace/computers/search?search_string=lamp'
+    );
+
+    expect(result.totalCount).toBe(7);
+  });
+
+  it('accepts a root search that never had a search_string', async () => {
+    resetPageQueue(redirectedToHomePage({ TotalCount: 7, PageSize: 22, List: [] }));
+
+    const result = await fetchSearchPage1Async(
+      'https://www.trademe.co.nz/a/marketplace/search?condition=used'
+    );
+
+    expect(result.totalCount).toBe(7);
+  });
+});
+
+describe('loading a root search that has a price ceiling', () => {
+  beforeEach(() => {
+    loadedPageUrls.length = 0;
+    resetPageQueue();
+  });
+
+  const expectedLoadedUrl =
+    'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&condition=used';
+
+  it.each([
+    ['a fragment', `${expectedLoadedUrl}#maxPrice=100`],
+    [
+      'a previously saved price_max',
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&price_max=100&condition=used',
+    ],
+  ])('keeps the ceiling in %s out of the page the probe loads', async (_, searchUrl) => {
+    await fetchSearchPage1Async(searchUrl);
+
+    expect(loadedPageUrls).toEqual([expectedLoadedUrl]);
+  });
+
+  it('keeps price_max out of the page a saved search loads', async () => {
+    await trademeRecipe.quickSearchAsync(
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&price_max=100&condition=used',
+      () => {}
+    );
+
+    expect(loadedPageUrls).toEqual([expectedLoadedUrl]);
+  });
+
+  it('leaves price_max on a category-scoped search', async () => {
+    const searchUrl = 'https://www.trademe.co.nz/a/marketplace/computers/search?price_max=100';
+
+    await fetchSearchPage1Async(searchUrl);
+
+    expect(loadedPageUrls).toEqual([searchUrl]);
+  });
 });
 
 // ── buildRootMarketplaceSearchUrl ───────────────────────────────────────────────
@@ -1186,14 +1283,15 @@ describe('buildRootMarketplaceSearchUrl', () => {
     expect(new URL(url).searchParams.get('search_string')).toBe('fisher price music box');
   });
 
-  it('appends price_max when maxPrice > 0', () => {
-    const url = buildRootMarketplaceSearchUrl('lamp', 500, 'any', undefined, 'used');
-    expect(url).toContain('price_max=500');
+  it('carries maxPrice in the fragment rather than as price_max', () => {
+    const url = new URL(buildRootMarketplaceSearchUrl('lamp', 500, 'any', undefined, 'used'));
+    expect(url.searchParams.has('price_max')).toBe(false);
+    expect(url.hash).toBe('#maxPrice=500');
   });
 
-  it('omits price_max when maxPrice is 0', () => {
+  it('has no fragment when maxPrice is 0', () => {
     const url = buildRootMarketplaceSearchUrl('lamp', 0, 'any', undefined, 'used');
-    expect(url).not.toContain('price_max');
+    expect(new URL(url).hash).toBe('');
   });
 
   it('adds pickup params when fulfillment is "pickup" and regionValue is set', () => {
@@ -2159,6 +2257,26 @@ describe('quickSearch', () => {
       expect(collected.map((l) => l.title)).toEqual(['Item 1', 'Item 2']);
     });
 
+    it('drops listings priced above the ceiling carried in the fragment', async () => {
+      resetPageQueue(
+        clickThroughScript({
+          List: [makeItemWithPrice(1, '$150.00'), makeItemWithPrice(2, '$250.00')],
+          TotalCount: 2,
+          PageSize: 22,
+        })
+      );
+
+      const collected: Array<{ title: string }> = [];
+      await trademeRecipe.quickSearchAsync(
+        'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp#maxPrice=200',
+        (ev) => {
+          if (ev.type === 'listing') collected.push(ev.data as { title: string });
+        }
+      );
+
+      expect(collected.map((l) => l.title)).toEqual(['Item 1']);
+    });
+
     it('does not filter listings on a category-scoped URL, even with price_max set', async () => {
       resetPageQueue(
         clickThroughScript({
@@ -2205,6 +2323,28 @@ describe('quickSearch', () => {
 
       expect(collected.map((l) => l.title)).toEqual(['Item 1', 'Item 3']);
     });
+  });
+});
+
+describe('trademeRecipe.quickSearchAsync — redirected root search', () => {
+  it('reports an error and no listings instead of the home page results', async () => {
+    resetPageQueue(
+      redirectedToHomePage({
+        List: [{ Title: 'Unrelated', PriceDisplay: '$1', CanonicalPath: '/listing/9' }],
+        TotalCount: 324000,
+        PageSize: 22,
+      })
+    );
+
+    const events: string[] = [];
+    await trademeRecipe.quickSearchAsync(
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp',
+      (event) => events.push(event.type)
+    );
+
+    expect(events).toContain('error');
+    expect(events).not.toContain('listing');
+    expect(events).not.toContain('complete');
   });
 });
 

@@ -4,8 +4,9 @@
 // action itself is injected into createUrlCard so this module never depends
 // on the quick-search implementation.
 
-import { isValidRecipeUrl, recipeGroupIdForUrl } from '../lib/recipes/matcher';
-import type { RecipeId } from '../lib/recipes/metadata';
+import { isValidRecipeUrl, recipeGroupIdForUrl, recipeIdForUrl } from '../lib/recipes/matcher';
+import { RecipeId } from '../lib/recipes/metadata';
+import { toLoadableSearchUrl } from '../lib/recipes/trademeSearchUrl';
 import { getElement, requireChild } from './domUtils';
 import { esc } from './html';
 import { applyClientFilters, getCardByUrl, getOrderedListings, renderDerived } from './resultsView';
@@ -113,7 +114,8 @@ export function renderUrlRowMode(card: UrlCard): void {
     !data.isEditing &&
     (data.searchStatus !== 'idle' || data.wasCancelled || data.searchedUrl !== '');
   card.dom.input.readOnly = !data.isEditing && data.searchedUrl !== '';
-  card.dom.linkElement.href = url;
+  const isParseableTrademeUrl = recipeIdForUrl(url) === RecipeId.Trademe;
+  card.dom.linkElement.href = isParseableTrademeUrl ? toLoadableSearchUrl(url) : url;
   card.dom.linkElement.textContent = url;
   card.dom.linkElement.classList.toggle('hidden', !showLink);
   card.dom.input.classList.toggle('hidden', showLink);

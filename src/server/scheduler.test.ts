@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
+import type { Page } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Listing, ProviderCooldownStore, QuickSearchEvent, Recipe } from '../lib/recipes/base';
 import { makeListing } from '../lib/testFixtures';
@@ -34,6 +35,7 @@ import {
 import { LOGIN_REQUIRED_MESSAGE } from './facebookCookies';
 import { fetchListingImageAttachmentAsync } from './imageAttachment';
 import { getRecipeForUrl } from './recipes/registry';
+import { loadFirstSearchPageAsync } from './recipes/trademe';
 import {
   AI_FILTER_REASON_MAX_LENGTH,
   AI_FILTER_TIMEOUT_MS,
@@ -211,6 +213,23 @@ function makeFailingRecipeWithReason(recipeName: string, reason: string): Recipe
     deepSearchAsync: async () => {},
     computeAlertFingerprint: stubComputeAlertFingerprint,
   };
+}
+
+function makeRedirectedTrademePage(): Page {
+  let handleResponse: (response: unknown) => void = () => {};
+  return {
+    on: (_: string, handler: (response: unknown) => void) => {
+      handleResponse = handler;
+    },
+    off: () => {},
+    goto: async () => {
+      handleResponse({
+        url: () => 'https://api.trademe.co.nz/v1/search/general.json',
+        status: () => 200,
+        json: async () => ({}),
+      });
+    },
+  } as unknown as Page;
 }
 
 // Same recipe as makeStubRecipe, but under a caller-chosen name — needed for
@@ -2669,6 +2688,34 @@ describe('runSchedulerAsync', () => {
     expect(message).toContain('page.goto: net::ERRINTERNETDISCONNECTED');
     expect(message).not.toContain('https://example.com/search');
     expect(message).not.toContain('Call log');
+  });
+
+  it('keeps the TradeMe redirect reason a whole sentence once its URL is stripped', async () => {
+    const db = createFreshDatabase();
+    insertAlertSearch(db);
+    const redirectError: Error = await loadFirstSearchPageAsync(
+      makeRedirectedTrademePage(),
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp'
+    ).then(
+      () => {
+        throw new Error('expected the redirected load to be rejected');
+      },
+      (error: Error) => error
+    );
+    vi.mocked(getRecipeForUrl).mockReturnValue(
+      makeFailingRecipeWithReason('trademe', redirectError.message)
+    );
+
+    const summary = await runSchedulerAsync({
+      database: db,
+      cooldownStore: STUB_COOLDOWN_STORE,
+      sendNotificationAsync: vi.fn(),
+    });
+
+    expect(summary.searches[0].errors).toContainEqual({
+      kind: 'scrape',
+      message: 'TradeMe redirected the search away from its results',
+    });
   });
 
   it('suppresses a repeat login-wall alert even though the listing count embedded in the message differs between runs', async () => {

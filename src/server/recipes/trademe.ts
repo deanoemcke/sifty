@@ -14,6 +14,11 @@ import type {
   ReserveStatus,
 } from '../../lib/recipes/base';
 import { requirePattern } from '../../lib/recipes/metadata';
+import {
+  isRootMarketplaceSearchUrl,
+  ROOT_MARKETPLACE_SEARCH_PATH,
+  toLoadableSearchUrl,
+} from '../../lib/recipes/trademeSearchUrl';
 import { hashFingerprintParts } from '../alerts';
 import { getSharedBrowserAsync } from '../browserPool';
 import {
@@ -120,6 +125,9 @@ export function extractImplicitFilters(urlStr: string): Array<[string, string]> 
       const label = key.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
       filterRows.push([label, vals.join(', ')]);
     }
+
+    const fragmentCeiling = readFragmentPriceCeiling(urlStr);
+    if (fragmentCeiling !== null) filterRows.push(['Price Max', `$${fragmentCeiling}`]);
 
     return filterRows;
   } catch {
@@ -398,38 +406,39 @@ export const PAGER_CLICK_TIMEOUT_MS = 5000;
 // slots into a predictable ceiling.
 export const PAGINATION_MAX_DURATION_MS = 60000;
 
+type SearchPage = { listings: Listing[]; totalCount: number; pageSize: number };
+
 // Returns both the eventual result and an explicit `cancel` handle so a caller
 // that abandons the wait early (e.g. the pager click that triggered it threw)
 // can unregister the listener and clear the timer immediately, rather than
 // leaving both live for up to 12s — see the pagination loop in
 // runQuickSearchAsync below, which is the only caller that needs `cancel`.
 function waitForSearchApiResponseAsync(page: Page): {
-  promise: Promise<{ listings: Listing[]; totalCount: number; pageSize: number }>;
+  promise: Promise<SearchPage & { apiRequestUrl: string | null }>;
   cancel: () => void;
 } {
   let timer: ReturnType<typeof setTimeout>;
   let handler: (response: Response) => Promise<void>;
-  const promise = new Promise<{ listings: Listing[]; totalCount: number; pageSize: number }>(
-    (resolve) => {
-      handler = async (response: Response) => {
-        if (response.url().includes('api.trademe.co.nz/v1/search') && response.status() === 200) {
-          page.off('response', handler);
-          clearTimeout(timer);
-          try {
-            const data = (await response.json()) as Record<string, unknown>;
-            resolve(parseSearchApiResponse(data));
-          } catch {
-            resolve({ listings: [], totalCount: 0, pageSize: 1 });
-          }
-        }
-      };
-      page.on('response', handler);
-      timer = setTimeout(() => {
+  const promise = new Promise<SearchPage & { apiRequestUrl: string | null }>((resolve) => {
+    handler = async (response: Response) => {
+      if (response.url().includes('api.trademe.co.nz/v1/search') && response.status() === 200) {
         page.off('response', handler);
-        resolve({ listings: [], totalCount: 0, pageSize: 1 });
-      }, 12000);
-    }
-  );
+        clearTimeout(timer);
+        const apiRequestUrl = response.url();
+        try {
+          const data = (await response.json()) as Record<string, unknown>;
+          resolve({ ...parseSearchApiResponse(data), apiRequestUrl });
+        } catch {
+          resolve({ listings: [], totalCount: 0, pageSize: 1, apiRequestUrl });
+        }
+      }
+    };
+    page.on('response', handler);
+    timer = setTimeout(() => {
+      page.off('response', handler);
+      resolve({ listings: [], totalCount: 0, pageSize: 1, apiRequestUrl: null });
+    }, 12000);
+  });
   return {
     promise,
     cancel: () => {
@@ -439,20 +448,37 @@ function waitForSearchApiResponseAsync(page: Page): {
   };
 }
 
+export function isRedirectedSearchResponse(searchUrl: string, apiRequestUrl: string): boolean {
+  return (
+    isRootMarketplaceSearchUrl(searchUrl) &&
+    new URL(searchUrl).searchParams.has('search_string') &&
+    !new URL(apiRequestUrl).searchParams.has('search_string')
+  );
+}
+
+export async function loadFirstSearchPageAsync(page: Page, searchUrl: string): Promise<SearchPage> {
+  const { promise } = waitForSearchApiResponseAsync(page);
+  await page.goto(toLoadableSearchUrl(searchUrl), {
+    waitUntil: 'domcontentloaded',
+    timeout: 30000,
+  });
+  const { apiRequestUrl, ...searchPage } = await promise;
+  if (apiRequestUrl !== null && isRedirectedSearchResponse(searchUrl, apiRequestUrl)) {
+    throw new Error(`TradeMe redirected the search away from its results at ${searchUrl}`);
+  }
+  return searchPage;
+}
+
 // Self-contained "make one live TradeMe search request" helper: launches its own
 // throwaway browser and closes it before returning, rather than sharing a session
 // with a caller's own browser/context. Used by the discover root-search probe,
 // which has no existing browser session to reuse.
-export async function fetchSearchPage1Async(
-  url: string
-): Promise<{ listings: Listing[]; totalCount: number; pageSize: number }> {
+export async function fetchSearchPage1Async(url: string): Promise<SearchPage> {
   const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext({ userAgent: USER_AGENT, locale: 'en-NZ' });
     const page = await context.newPage();
-    const { promise: responsePromise } = waitForSearchApiResponseAsync(page);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    return await responsePromise;
+    return await loadFirstSearchPageAsync(page, url);
   } finally {
     await browser.close();
   }
@@ -527,9 +553,19 @@ export function buildTrademeUrl(
   return `https://www.trademe.co.nz/a/${urlSlug}/search${qs ? `?${qs}` : ''}`;
 }
 
+// A root search's price ceiling travels in the fragment, which is never sent to
+// TradeMe: it ignores price_max there, and can redirect a link that has it.
+const PRICE_CEILING_FRAGMENT_KEY = 'maxPrice';
+
+export function readFragmentPriceCeiling(searchUrl: string): string | null {
+  if (!isRootMarketplaceSearchUrl(searchUrl)) return null;
+  const fragment = new URL(searchUrl).hash.slice(1);
+  return new URLSearchParams(fragment).get(PRICE_CEILING_FRAGMENT_KEY);
+}
+
 // A categoryless sibling of buildTrademeUrl for the discover root-search probe —
 // passing an empty slug through buildTrademeUrl would build a broken
-// `.../a/marketplace//search`, so this builds the bare `/a/marketplace/search` path directly.
+// `.../a/marketplace//search`, so this builds the bare root search path directly.
 export function buildRootMarketplaceSearchUrl(
   searchString: string,
   maxPrice: number,
@@ -539,31 +575,26 @@ export function buildRootMarketplaceSearchUrl(
 ): string {
   const params = new URLSearchParams();
   if (searchString) params.set('search_string', searchString);
-  if (maxPrice > 0) params.set('price_max', String(maxPrice));
   if (fulfillment === 'pickup' && regionValue) {
     params.set('user_region', regionValue);
     params.set('shipping_method', 'pickup');
   }
   if (condition) params.set('condition', condition);
-  const qs = params.toString();
-  return `https://www.trademe.co.nz/a/marketplace/search${qs ? `?${qs}` : ''}`;
+  const url = new URL(ROOT_MARKETPLACE_SEARCH_PATH, TRADEME_BASE);
+  url.search = params.toString();
+  if (maxPrice > 0) {
+    url.hash = new URLSearchParams({ [PRICE_CEILING_FRAGMENT_KEY]: String(maxPrice) }).toString();
+  }
+  return url.toString();
 }
 
 // TradeMe's categoryless "general" search API silently ignores price_max
 // (live-verified against production: a $200 max returned listings up to
-// $3,000), while its category-scoped search enforces it correctly. Used to
-// scope the defensive price-ceiling filter in runQuickSearchAsync to only
-// the broken URL shape, matching what buildRootMarketplaceSearchUrl builds.
-export function isRootMarketplaceSearchUrl(url: string): boolean {
-  return new URL(url).pathname === '/a/marketplace/search';
-}
-
-// Recovers the price ceiling to defensively enforce against a root
-// marketplace URL's own price_max param — null for any other URL shape, or
-// when price_max is absent/non-positive, meaning no filtering is applied.
+// $3,000), while its category-scoped search enforces it correctly.
 function rootMarketplacePriceCeiling(searchUrl: string): number | null {
   if (!isRootMarketplaceSearchUrl(searchUrl)) return null;
-  const raw = new URL(searchUrl).searchParams.get('price_max');
+  const priceMaxFromEarlierSavedLink = new URL(searchUrl).searchParams.get('price_max');
+  const raw = readFragmentPriceCeiling(searchUrl) ?? priceMaxFromEarlierSavedLink;
   const parsed = raw ? Number(raw) : Number.NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
@@ -736,10 +767,11 @@ async function runQuickSearchAsync(
     const page = await activeContext.newPage();
 
     onEvent({ type: 'progress', phase: 'paging', page: 1 });
-    const { promise: p1Promise } = waitForSearchApiResponseAsync(page);
-    await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-    const { listings: p1Listings, totalCount, pageSize } = await p1Promise;
+    const {
+      listings: p1Listings,
+      totalCount,
+      pageSize,
+    } = await loadFirstSearchPageAsync(page, searchUrl);
 
     const totalPages = Math.min(
       Math.ceil(totalCount / pageSize),
