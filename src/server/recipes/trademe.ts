@@ -121,6 +121,9 @@ export function extractImplicitFilters(urlStr: string): Array<[string, string]> 
       filterRows.push([label, vals.join(', ')]);
     }
 
+    const fragmentCeiling = readFragmentPriceCeiling(urlStr);
+    if (fragmentCeiling !== null) filterRows.push(['Price Max', `$${fragmentCeiling}`]);
+
     return filterRows;
   } catch {
     return [];
@@ -440,6 +443,14 @@ function waitForSearchApiResponseAsync(page: Page): {
   };
 }
 
+export function toLoadableSearchUrl(searchUrl: string): string {
+  if (!isRootMarketplaceSearchUrl(searchUrl)) return searchUrl;
+  const url = new URL(searchUrl);
+  url.searchParams.delete('price_max');
+  url.hash = '';
+  return url.toString();
+}
+
 // TradeMe can redirect a root search to the home page, whose results would
 // otherwise be accepted as the search's own.
 export function isRedirectedSearchResponse(searchUrl: string, apiRequestUrl: string): boolean {
@@ -452,7 +463,10 @@ export function isRedirectedSearchResponse(searchUrl: string, apiRequestUrl: str
 
 export async function loadFirstSearchPageAsync(page: Page, searchUrl: string): Promise<SearchPage> {
   const { promise } = waitForSearchApiResponseAsync(page);
-  await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.goto(toLoadableSearchUrl(searchUrl), {
+    waitUntil: 'domcontentloaded',
+    timeout: 30000,
+  });
   const { apiRequestUrl, ...searchPage } = await promise;
   if (apiRequestUrl !== null && isRedirectedSearchResponse(searchUrl, apiRequestUrl)) {
     throw new Error(`TradeMe redirected the search away from ${searchUrl}`);
@@ -544,6 +558,16 @@ export function buildTrademeUrl(
   return `https://www.trademe.co.nz/a/${urlSlug}/search${qs ? `?${qs}` : ''}`;
 }
 
+// A root search's price ceiling travels in the fragment, which is never sent to
+// TradeMe: it ignores price_max there, and can redirect a link that has it.
+const PRICE_CEILING_FRAGMENT_KEY = 'maxPrice';
+
+export function readFragmentPriceCeiling(searchUrl: string): string | null {
+  if (!isRootMarketplaceSearchUrl(searchUrl)) return null;
+  const fragment = new URL(searchUrl).hash.slice(1);
+  return new URLSearchParams(fragment).get(PRICE_CEILING_FRAGMENT_KEY);
+}
+
 // A categoryless sibling of buildTrademeUrl for the discover root-search probe —
 // passing an empty slug through buildTrademeUrl would build a broken
 // `.../a/marketplace//search`, so this builds the bare `/a/marketplace/search` path directly.
@@ -556,14 +580,17 @@ export function buildRootMarketplaceSearchUrl(
 ): string {
   const params = new URLSearchParams();
   if (searchString) params.set('search_string', searchString);
-  if (maxPrice > 0) params.set('price_max', String(maxPrice));
   if (fulfillment === 'pickup' && regionValue) {
     params.set('user_region', regionValue);
     params.set('shipping_method', 'pickup');
   }
   if (condition) params.set('condition', condition);
-  const qs = params.toString();
-  return `https://www.trademe.co.nz/a/marketplace/search${qs ? `?${qs}` : ''}`;
+  const url = new URL('https://www.trademe.co.nz/a/marketplace/search');
+  url.search = params.toString();
+  if (maxPrice > 0) {
+    url.hash = new URLSearchParams({ [PRICE_CEILING_FRAGMENT_KEY]: String(maxPrice) }).toString();
+  }
+  return url.toString();
 }
 
 // TradeMe's categoryless "general" search API silently ignores price_max
@@ -575,12 +602,12 @@ export function isRootMarketplaceSearchUrl(url: string): boolean {
   return new URL(url).pathname === '/a/marketplace/search';
 }
 
-// Recovers the price ceiling to defensively enforce against a root
-// marketplace URL's own price_max param — null for any other URL shape, or
-// when price_max is absent/non-positive, meaning no filtering is applied.
+// Searches saved before the fragment was introduced still carry price_max.
+// Null means no filtering is applied.
 function rootMarketplacePriceCeiling(searchUrl: string): number | null {
   if (!isRootMarketplaceSearchUrl(searchUrl)) return null;
-  const raw = new URL(searchUrl).searchParams.get('price_max');
+  const raw =
+    readFragmentPriceCeiling(searchUrl) ?? new URL(searchUrl).searchParams.get('price_max');
   const parsed = raw ? Number(raw) : Number.NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }

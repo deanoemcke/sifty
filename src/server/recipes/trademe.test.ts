@@ -66,6 +66,7 @@ const {
   getLastClickThroughPageListenerCount,
   getLastClickThroughPageClickCalls,
   redirectedToHomePage,
+  loadedPageUrls,
 } = vi.hoisted(() => {
   const queue: unknown[] = [];
   // Sentinel pushed into the page queue (via resetPageQueue) to simulate a network/timeout
@@ -106,6 +107,8 @@ const {
   // PAGER_CLICK_TIMEOUT_MS values — a mock that swallowed its arguments
   // couldn't fail a test on a typo'd selector or dropped timeout.
   let lastClickThroughPageClickCalls: Array<{ selector: string; options?: unknown }> = [];
+
+  const loadedUrls: string[] = [];
 
   // The live search API request carries the loaded page's own query string.
   function searchApiUrlFor(pageUrl: string) {
@@ -156,6 +159,7 @@ const {
         if (index !== -1) handlers.splice(index, 1);
       },
       goto: async (pageUrl: string) => {
+        loadedUrls.push(pageUrl);
         loadedPageUrl = pageUrl;
         return consumeStep();
       },
@@ -189,6 +193,7 @@ const {
       },
       off: () => {},
       goto: async (pageUrl: string) => {
+        loadedUrls.push(pageUrl);
         const response = {
           url: () => redirectApiUrl ?? searchApiUrlFor(pageUrl),
           status: () => 200,
@@ -271,6 +276,7 @@ const {
     getLastClickThroughPageListenerCount: () => lastClickThroughPageHandlers?.length ?? 0,
     getLastClickThroughPageClickCalls: () => lastClickThroughPageClickCalls,
     redirectedToHomePage,
+    loadedPageUrls: loadedUrls,
   };
 });
 
@@ -1093,6 +1099,13 @@ describe('extractImplicitFilters', () => {
   it('returns empty array for invalid URL', () => {
     expect(extractImplicitFilters('not a url')).toEqual([]);
   });
+
+  it('shows the ceiling carried in a root search fragment as Price Max', () => {
+    const filters = extractImplicitFilters(
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp#maxPrice=250'
+    );
+    expect(filters).toContainEqual(['Price Max', '$250']);
+  });
 });
 
 // ── buildTrademeUrl ───────────────────────────────────────────────────────────
@@ -1197,6 +1210,45 @@ describe('fetchSearchPage1Async', () => {
   });
 });
 
+describe('loading a root search that has a price ceiling', () => {
+  beforeEach(() => {
+    loadedPageUrls.length = 0;
+    resetPageQueue();
+  });
+
+  const expectedLoadedUrl =
+    'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&condition=used';
+
+  it.each([
+    ['a fragment', `${expectedLoadedUrl}#maxPrice=100`],
+    [
+      'a previously saved price_max',
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&price_max=100&condition=used',
+    ],
+  ])('keeps the ceiling in %s out of the page the probe loads', async (_, searchUrl) => {
+    await fetchSearchPage1Async(searchUrl);
+
+    expect(loadedPageUrls).toEqual([expectedLoadedUrl]);
+  });
+
+  it('keeps price_max out of the page a saved search loads', async () => {
+    await trademeRecipe.quickSearchAsync(
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp&price_max=100&condition=used',
+      () => {}
+    );
+
+    expect(loadedPageUrls).toEqual([expectedLoadedUrl]);
+  });
+
+  it('leaves price_max on a category-scoped search', async () => {
+    const searchUrl = 'https://www.trademe.co.nz/a/marketplace/computers/search?price_max=100';
+
+    await fetchSearchPage1Async(searchUrl);
+
+    expect(loadedPageUrls).toEqual([searchUrl]);
+  });
+});
+
 // ── buildRootMarketplaceSearchUrl ───────────────────────────────────────────────
 
 describe('buildRootMarketplaceSearchUrl', () => {
@@ -1224,14 +1276,15 @@ describe('buildRootMarketplaceSearchUrl', () => {
     expect(new URL(url).searchParams.get('search_string')).toBe('fisher price music box');
   });
 
-  it('appends price_max when maxPrice > 0', () => {
-    const url = buildRootMarketplaceSearchUrl('lamp', 500, 'any', undefined, 'used');
-    expect(url).toContain('price_max=500');
+  it('carries maxPrice in the fragment rather than as price_max', () => {
+    const url = new URL(buildRootMarketplaceSearchUrl('lamp', 500, 'any', undefined, 'used'));
+    expect(url.searchParams.has('price_max')).toBe(false);
+    expect(url.hash).toBe('#maxPrice=500');
   });
 
-  it('omits price_max when maxPrice is 0', () => {
+  it('has no fragment when maxPrice is 0', () => {
     const url = buildRootMarketplaceSearchUrl('lamp', 0, 'any', undefined, 'used');
-    expect(url).not.toContain('price_max');
+    expect(new URL(url).hash).toBe('');
   });
 
   it('adds pickup params when fulfillment is "pickup" and regionValue is set', () => {
@@ -2195,6 +2248,26 @@ describe('quickSearch', () => {
       );
 
       expect(collected.map((l) => l.title)).toEqual(['Item 1', 'Item 2']);
+    });
+
+    it('drops listings priced above the ceiling carried in the fragment', async () => {
+      resetPageQueue(
+        clickThroughScript({
+          List: [makeItemWithPrice(1, '$150.00'), makeItemWithPrice(2, '$250.00')],
+          TotalCount: 2,
+          PageSize: 22,
+        })
+      );
+
+      const collected: Array<{ title: string }> = [];
+      await trademeRecipe.quickSearchAsync(
+        'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp#maxPrice=200',
+        (ev) => {
+          if (ev.type === 'listing') collected.push(ev.data as { title: string });
+        }
+      );
+
+      expect(collected.map((l) => l.title)).toEqual(['Item 1']);
     });
 
     it('does not filter listings on a category-scoped URL, even with price_max set', async () => {
