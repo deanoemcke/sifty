@@ -65,6 +65,7 @@ const {
   delayedClickResponse,
   getLastClickThroughPageListenerCount,
   getLastClickThroughPageClickCalls,
+  redirectedToHomePage,
 } = vi.hoisted(() => {
   const queue: unknown[] = [];
   // Sentinel pushed into the page queue (via resetPageQueue) to simulate a network/timeout
@@ -106,14 +107,26 @@ const {
   // couldn't fail a test on a typo'd selector or dropped timeout.
   let lastClickThroughPageClickCalls: Array<{ selector: string; options?: unknown }> = [];
 
+  // The live search API request carries the loaded page's own query string.
+  function searchApiUrlFor(pageUrl: string) {
+    return `https://api.trademe.co.nz/v1/search/general.json${new URL(pageUrl).search}`;
+  }
+
+  // Models TradeMe redirecting a search to the home page, whose API request
+  // carries none of the original query.
+  function redirectedToHomePage(data: unknown) {
+    return { __redirectedData: data };
+  }
+
   function makeClickThroughPage(steps: unknown[]) {
     let stepIndex = 0;
+    let loadedPageUrl = '';
     const handlers: Array<(r: unknown) => void> = [];
     lastClickThroughPageHandlers = handlers;
     lastClickThroughPageClickCalls = [];
     const fireResponse = (data: unknown) => {
       const response = {
-        url: () => 'https://api.trademe.co.nz/v1/search/general.json',
+        url: () => searchApiUrlFor(loadedPageUrl),
         status: () => 200,
         json: async () => data,
       };
@@ -142,7 +155,10 @@ const {
         const index = handlers.indexOf(h);
         if (index !== -1) handlers.splice(index, 1);
       },
-      goto: consumeStep,
+      goto: async (pageUrl: string) => {
+        loadedPageUrl = pageUrl;
+        return consumeStep();
+      },
       click: async (selector: string, options?: unknown) => {
         lastClickThroughPageClickCalls.push({ selector, options });
         return consumeStep();
@@ -165,16 +181,16 @@ const {
     },
   };
 
-  function makePage(data: unknown) {
+  function makePage(data: unknown, redirectApiUrl?: string) {
     const handlers: Array<(r: unknown) => void> = [];
     return {
       on: (_: string, h: (r: unknown) => void) => {
         handlers.push(h);
       },
       off: () => {},
-      goto: async () => {
+      goto: async (pageUrl: string) => {
         const response = {
-          url: () => 'https://api.trademe.co.nz/v1/search/general.json',
+          url: () => redirectApiUrl ?? searchApiUrlFor(pageUrl),
           status: () => 200,
           json: async () => data,
         };
@@ -237,6 +253,9 @@ const {
           (next as { __clickThroughSteps: unknown[] }).__clickThroughSteps
         );
       }
+      if (next && typeof next === 'object' && '__redirectedData' in next) {
+        return makePage(next.__redirectedData, 'https://api.trademe.co.nz/v1/search/general.json');
+      }
       return makePage(next ?? {});
     },
     resetPageQueue: (...items: unknown[]) => {
@@ -251,6 +270,7 @@ const {
     delayedClickResponse,
     getLastClickThroughPageListenerCount: () => lastClickThroughPageHandlers?.length ?? 0,
     getLastClickThroughPageClickCalls: () => lastClickThroughPageClickCalls,
+    redirectedToHomePage,
   };
 });
 
@@ -1156,6 +1176,24 @@ describe('fetchSearchPage1Async', () => {
     expect(result.totalCount).toBe(3);
     expect(result.pageSize).toBe(25);
     expect(result.listings).toHaveLength(1);
+  });
+
+  it('rejects when TradeMe redirects a root search away from its search_string', async () => {
+    resetPageQueue(redirectedToHomePage({ TotalCount: 324000, PageSize: 22, List: [] }));
+
+    await expect(
+      fetchSearchPage1Async('https://www.trademe.co.nz/a/marketplace/search?search_string=lamp')
+    ).rejects.toThrow('redirected');
+  });
+
+  it('accepts a root search that never had a search_string', async () => {
+    resetPageQueue(redirectedToHomePage({ TotalCount: 7, PageSize: 22, List: [] }));
+
+    const result = await fetchSearchPage1Async(
+      'https://www.trademe.co.nz/a/marketplace/search?condition=used'
+    );
+
+    expect(result.totalCount).toBe(7);
   });
 });
 
@@ -2205,6 +2243,28 @@ describe('quickSearch', () => {
 
       expect(collected.map((l) => l.title)).toEqual(['Item 1', 'Item 3']);
     });
+  });
+});
+
+describe('trademeRecipe.quickSearchAsync — redirected root search', () => {
+  it('reports an error and no listings instead of the home page results', async () => {
+    resetPageQueue(
+      redirectedToHomePage({
+        List: [{ Title: 'Unrelated', PriceDisplay: '$1', CanonicalPath: '/listing/9' }],
+        TotalCount: 324000,
+        PageSize: 22,
+      })
+    );
+
+    const events: string[] = [];
+    await trademeRecipe.quickSearchAsync(
+      'https://www.trademe.co.nz/a/marketplace/search?search_string=lamp',
+      (event) => events.push(event.type)
+    );
+
+    expect(events).toContain('error');
+    expect(events).not.toContain('listing');
+    expect(events).not.toContain('complete');
   });
 });
 

@@ -403,33 +403,34 @@ export const PAGINATION_MAX_DURATION_MS = 60000;
 // can unregister the listener and clear the timer immediately, rather than
 // leaving both live for up to 12s — see the pagination loop in
 // runQuickSearchAsync below, which is the only caller that needs `cancel`.
+type SearchPage = { listings: Listing[]; totalCount: number; pageSize: number };
+
 function waitForSearchApiResponseAsync(page: Page): {
-  promise: Promise<{ listings: Listing[]; totalCount: number; pageSize: number }>;
+  promise: Promise<SearchPage & { apiRequestUrl: string | null }>;
   cancel: () => void;
 } {
   let timer: ReturnType<typeof setTimeout>;
   let handler: (response: Response) => Promise<void>;
-  const promise = new Promise<{ listings: Listing[]; totalCount: number; pageSize: number }>(
-    (resolve) => {
-      handler = async (response: Response) => {
-        if (response.url().includes('api.trademe.co.nz/v1/search') && response.status() === 200) {
-          page.off('response', handler);
-          clearTimeout(timer);
-          try {
-            const data = (await response.json()) as Record<string, unknown>;
-            resolve(parseSearchApiResponse(data));
-          } catch {
-            resolve({ listings: [], totalCount: 0, pageSize: 1 });
-          }
-        }
-      };
-      page.on('response', handler);
-      timer = setTimeout(() => {
+  const promise = new Promise<SearchPage & { apiRequestUrl: string | null }>((resolve) => {
+    handler = async (response: Response) => {
+      if (response.url().includes('api.trademe.co.nz/v1/search') && response.status() === 200) {
         page.off('response', handler);
-        resolve({ listings: [], totalCount: 0, pageSize: 1 });
-      }, 12000);
-    }
-  );
+        clearTimeout(timer);
+        const apiRequestUrl = response.url();
+        try {
+          const data = (await response.json()) as Record<string, unknown>;
+          resolve({ ...parseSearchApiResponse(data), apiRequestUrl });
+        } catch {
+          resolve({ listings: [], totalCount: 0, pageSize: 1, apiRequestUrl });
+        }
+      }
+    };
+    page.on('response', handler);
+    timer = setTimeout(() => {
+      page.off('response', handler);
+      resolve({ listings: [], totalCount: 0, pageSize: 1, apiRequestUrl: null });
+    }, 12000);
+  });
   return {
     promise,
     cancel: () => {
@@ -439,20 +440,36 @@ function waitForSearchApiResponseAsync(page: Page): {
   };
 }
 
+// TradeMe can redirect a root search to the home page, whose results would
+// otherwise be accepted as the search's own.
+export function isRedirectedSearchResponse(searchUrl: string, apiRequestUrl: string): boolean {
+  return (
+    isRootMarketplaceSearchUrl(searchUrl) &&
+    new URL(searchUrl).searchParams.has('search_string') &&
+    !new URL(apiRequestUrl).searchParams.has('search_string')
+  );
+}
+
+export async function loadFirstSearchPageAsync(page: Page, searchUrl: string): Promise<SearchPage> {
+  const { promise } = waitForSearchApiResponseAsync(page);
+  await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const { apiRequestUrl, ...searchPage } = await promise;
+  if (apiRequestUrl !== null && isRedirectedSearchResponse(searchUrl, apiRequestUrl)) {
+    throw new Error(`TradeMe redirected the search away from ${searchUrl}`);
+  }
+  return searchPage;
+}
+
 // Self-contained "make one live TradeMe search request" helper: launches its own
 // throwaway browser and closes it before returning, rather than sharing a session
 // with a caller's own browser/context. Used by the discover root-search probe,
 // which has no existing browser session to reuse.
-export async function fetchSearchPage1Async(
-  url: string
-): Promise<{ listings: Listing[]; totalCount: number; pageSize: number }> {
+export async function fetchSearchPage1Async(url: string): Promise<SearchPage> {
   const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext({ userAgent: USER_AGENT, locale: 'en-NZ' });
     const page = await context.newPage();
-    const { promise: responsePromise } = waitForSearchApiResponseAsync(page);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    return await responsePromise;
+    return await loadFirstSearchPageAsync(page, url);
   } finally {
     await browser.close();
   }
@@ -736,10 +753,11 @@ async function runQuickSearchAsync(
     const page = await activeContext.newPage();
 
     onEvent({ type: 'progress', phase: 'paging', page: 1 });
-    const { promise: p1Promise } = waitForSearchApiResponseAsync(page);
-    await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-    const { listings: p1Listings, totalCount, pageSize } = await p1Promise;
+    const {
+      listings: p1Listings,
+      totalCount,
+      pageSize,
+    } = await loadFirstSearchPageAsync(page, searchUrl);
 
     const totalPages = Math.min(
       Math.ceil(totalCount / pageSize),
