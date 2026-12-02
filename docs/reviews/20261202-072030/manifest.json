@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "reviewId": "20261202-072030",
+  "round": 1,
+  "branch": "fix/trademe-root-search-redirect",
+  "baseRef": "origin/main",
+  "baseSha": "8150da0d720666436eb5ba6dee7e99da259bc782",
+  "headSha": "029c4c9dc430d6b1aa9cd1555b3acb1687b39cca",
+  "headPrNumber": 76,
+  "stackPrNumbers": [
+    76
+  ],
+  "isDeepRequested": false,
+  "mode": "quick",
+  "reviewers": [
+    {
+      "id": "blind",
+      "status": "complete"
+    },
+    {
+      "id": "informed",
+      "status": "complete"
+    }
+  ],
+  "phase": "done"
+}

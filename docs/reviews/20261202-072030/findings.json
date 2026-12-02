@@ -1,0 +1,248 @@
+{
+  "schemaVersion": 1,
+  "reviewId": "20261202-072030",
+  "round": 1,
+  "findings": [
+    {
+      "id": "R1-F001",
+      "title": "Previously saved root links still carry price_max in the clickable URL card link",
+      "claim": "price_max is stripped only before the server's own page load; the URL card renders the stored URL as the anchor href, so opening an existing saved search's link on the phone still uses the URL shape that was seen to redirect to the home page.",
+      "severity": "major",
+      "classification": "new",
+      "sources": [
+        "informed"
+      ],
+      "location": {
+        "file": "src/frontend/urlCardRow.ts",
+        "line": 116
+      },
+      "evidence": {
+        "kind": "repro-test",
+        "detail": "Added a test to urlCardRow.test.ts: for a saved root URL with price_max=100, renderUrlRowMode shows a link whose href is the stored URL, price_max included. It failed on that assertion. Whether opening it still redirects was not checked live.",
+        "reference": "repro/R1-F001.patch"
+      },
+      "status": "fixed",
+      "resolution": {
+        "decidedBy": "user",
+        "commit": "2ca323400102dfb8cf7a5b9c76f64234bc8a9fe5"
+      },
+      "recommendation": {
+        "disposition": "accept",
+        "reason": "Saved searches still offer, as a clickable link, the exact URL shape that was seen to redirect on the phone."
+      }
+    },
+    {
+      "id": "R1-F002",
+      "title": "Redirect guard passes silently when no search API response arrives, or when the search has no search_string",
+      "claim": "loadFirstSearchPageAsync only detects a redirect if the landing page fires a /v1/search call within 12s and the original URL had search_string. Otherwise a redirected search is accepted: with no API call it becomes a successful empty result (emits 'complete' and is cached), and without search_string any home page results are taken as the search's own.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "blind"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.ts",
+        "line": 472
+      },
+      "evidence": {
+        "kind": "reasoning",
+        "detail": "The timeout resolves {listings: [], totalCount: 0, apiRequestUrl: null} and the guard is skipped for null (the timeout fallback itself predates this change). isRedirectedSearchResponse returns false for '.../a/marketplace/search?condition=used' with a bare API URL, and the new test 'accepts a root search that never had a search_string' asserts this. To settle: confirm live that the redirect target always calls /v1/search; a check on page.url() after navigation might not depend on that call, if the redirect changes the address.\nVerifier: Read the code: the 12s timeout resolves an empty page with apiRequestUrl null, the guard is skipped for null, and isRedirectedSearchResponse is false without search_string. Whether the real redirect target always calls /v1/search is unverified."
+      },
+      "status": "deferred",
+      "resolution": {
+        "decidedBy": "user",
+        "note": "The 12s timeout fallback predates this change and skipping links without search_string is a stated limit."
+      },
+      "recommendation": {
+        "disposition": "defer",
+        "reason": "The 12s timeout fallback predates this change and skipping links without search_string is a stated limit.",
+        "reopenIf": "A redirected load is seen to be accepted as an empty or unrelated result."
+      }
+    },
+    {
+      "id": "R1-F003",
+      "title": "Price Max chip can show a ceiling that is not enforced, or appear twice",
+      "claim": "readFragmentPriceCeiling returns the raw string, which extractImplicitFilters displays unvalidated while rootMarketplacePriceCeiling rejects it; an empty or invalid fragment also suppresses a valid price_max because ?? only falls back on null, and price_max plus a fragment shows two Price Max rows.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "informed",
+        "blind"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.ts",
+        "line": 565
+      },
+      "evidence": {
+        "kind": "concrete-input",
+        "detail": "'?search_string=lamp#maxPrice=1,000' shows 'Price Max $1,000' but Number('1,000') is NaN so nothing is filtered. '?search_string=lamp&price_max=100#maxPrice=' shows 'Price Max $100' and 'Price Max $', and the ceiling is null so price_max=100 is not enforced. '?price_max=500#maxPrice=100' shows two Price Max chips. These need a hand-edited link. Parsing to number | null once inside readFragmentPriceCeiling would fix the first two (CLAUDE.md: normalise at boundaries, no silent failures).\nVerifier: Ran extractImplicitFilters: chips show $500 and $100 together, $abc, $, $0 and $1,000. By reading, rootMarketplacePriceCeiling rejects the non-numeric and non-positive values, and ?? keeps an empty or invalid fragment over price_max."
+      },
+      "status": "deferred",
+      "resolution": {
+        "decidedBy": "user",
+        "note": "Chip and filter only disagree for hand-edited links, which the link builder never produces."
+      },
+      "recommendation": {
+        "disposition": "defer",
+        "reason": "Chip and filter only disagree for hand-edited links, which the link builder never produces.",
+        "reopenIf": "Fragment or mixed links can be produced by the app, or a user reports a wrong Price Max chip."
+      }
+    },
+    {
+      "id": "R1-F004",
+      "title": "Existing contract comments are now detached or stale",
+      "claim": "The new SearchPage type was inserted between the cancel-handle comment and waitForSearchApiResponseAsync, so that comment now reads as documenting the type. The comment on isRootMarketplaceSearchUrl still says it only scopes the price-ceiling filter, though it now also gates URL rewriting, fragment reading and redirect rejection.",
+      "severity": "minor",
+      "classification": "docs-code-drift",
+      "sources": [
+        "blind",
+        "informed"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.ts",
+        "line": 409
+      },
+      "evidence": {
+        "kind": "concrete-input",
+        "detail": "Lines 404-411: 'Returns both the eventual result and an explicit cancel handle...' is followed by 'type SearchPage = ...' and only then the function. Lines 596-600: 'Used to scope the defensive price-ceiling filter in runQuickSearchAsync to only the broken URL shape', while toLoadableSearchUrl, isRedirectedSearchResponse and readFragmentPriceCeiling now call it too.\nVerifier: Read the code: type SearchPage sits between the cancel-handle comment and waitForSearchApiResponseAsync, and the isRootMarketplaceSearchUrl comment mentions only the price-ceiling filter although the predicate now has other callers."
+      },
+      "status": "fixed",
+      "resolution": {
+        "decidedBy": "user",
+        "commit": "2ca323400102dfb8cf7a5b9c76f64234bc8a9fe5"
+      },
+      "recommendation": {
+        "disposition": "accept",
+        "reason": "This change caused both comments to mislead and moving or rewording them is trivial."
+      }
+    },
+    {
+      "id": "R1-F005",
+      "title": "Redirect error loses its object in scheduler alerts: 'TradeMe redirected the search away from'",
+      "claim": "The new error message ends with the search URL, and the scheduler strips URLs from scrape reasons, so the stored detail and the Signal alert end in a dangling 'from' that reads as truncated.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "informed"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.ts",
+        "line": 472
+      },
+      "evidence": {
+        "kind": "concrete-input",
+        "detail": "sanitizeScrapeReason (scheduler.ts:192) applied to 'TradeMe redirected the search away from https://www.trademe.co.nz/a/marketplace/search?search_string=lamp': the ' at <url>' rule does not match, the bare URL rule removes the URL, trim gives 'TradeMe redirected the search away from'.\nVerifier: Read sanitizeScrapeReason: the message has no \" at <url>\" form, so only the bare URL is removed and the text ends in \"away from\"."
+      },
+      "status": "fixed",
+      "resolution": {
+        "decidedBy": "user",
+        "commit": "2ca323400102dfb8cf7a5b9c76f64234bc8a9fe5"
+      },
+      "recommendation": {
+        "disposition": "accept",
+        "reason": "The new error reads as truncated in the Signal alert and rewording it is a one-line fix."
+      }
+    },
+    {
+      "id": "R1-F006",
+      "title": "An empty search_string parameter counts as a query that must be echoed",
+      "claim": "isRedirectedSearchResponse uses has('search_string'), so a pasted root link with 'search_string=' is rejected on every run if TradeMe's API request omits the empty parameter.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "informed"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.ts",
+        "line": 459
+      },
+      "evidence": {
+        "kind": "reasoning",
+        "detail": "isRedirectedSearchResponse('.../a/marketplace/search?search_string=&condition=used', 'https://api.trademe.co.nz/v1/search/general.json?condition=used') returns true. Whether the SPA drops an empty search_string is unverified; one live load of such a link would settle it. Testing get('search_string') for a non-empty value avoids the question.\nVerifier: has() is true for an empty search_string, but whether TradeMe omits it from the API request cannot be confirmed without a live load."
+      },
+      "status": "rejected",
+      "resolution": {
+        "decidedBy": "user",
+        "note": "The failure depends on TradeMe dropping an empty search_string from its API request, which nothing confirms."
+      },
+      "recommendation": {
+        "disposition": "reject",
+        "reason": "The failure depends on TradeMe dropping an empty search_string from its API request, which nothing confirms.",
+        "reopenIf": "A live load shows TradeMe omits an empty search_string, or such a link is rejected as redirected."
+      }
+    },
+    {
+      "id": "R1-F007",
+      "title": "No test pins the root-only scope of the redirect check",
+      "claim": "Removing isRootMarketplaceSearchUrl from isRedirectedSearchResponse would leave the suite passing, although it would start rejecting category searches whose API request lacks search_string.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "informed"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.test.ts",
+        "line": 1194
+      },
+      "evidence": {
+        "kind": "repro-test",
+        "detail": "Every redirectedToHomePage case uses a root URL, and every other mock copies the page URL's query onto the API URL. Missing test: queue redirectedToHomePage(...) and load '.../a/marketplace/computers/search?search_string=lamp'; expect it to resolve. Argued from reading the mocks; the mutation was not run.\nVerifier: Replaced the isRootMarketplaceSearchUrl condition in isRedirectedSearchResponse with true: all 1746 tests under src/server still passed. The change was then reverted."
+      },
+      "status": "fixed",
+      "resolution": {
+        "decidedBy": "user",
+        "commit": "2ca323400102dfb8cf7a5b9c76f64234bc8a9fe5"
+      },
+      "recommendation": {
+        "disposition": "accept",
+        "reason": "One test would pin a scope that the whole server suite currently leaves unguarded."
+      }
+    },
+    {
+      "id": "R1-F008",
+      "title": "Nothing enforces that the new shared link module stays safe for the browser",
+      "claim": "The new module trademeSearchUrl.ts is imported by both the browser app and the server, but no rule stops someone adding a Node or Playwright import to it. Adding a lint rule or a separate TypeScript project would enforce it; this was not done because the same convention already exists unenforced elsewhere in src/lib/recipes. Roughly a few lines for a lint rule, several files for a separate project.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "cleanup"
+      ],
+      "location": {
+        "file": "src/lib/recipes/trademeSearchUrl.ts",
+        "line": 1
+      },
+      "evidence": {
+        "kind": "reasoning",
+        "detail": "Biome has no restricted-import rule configured and tsconfig.json includes Node types, so a server-only import would type-check and lint cleanly."
+      },
+      "status": "deferred",
+      "resolution": {
+        "decidedBy": "user",
+        "note": "Only risks a future mistaken import into the module"
+      }
+    },
+    {
+      "id": "R1-F009",
+      "title": "Two forms of the price limit are read for root searches",
+      "claim": "Root searches saved earlier hold the price limit as price_max, new ones hold it as #maxPrice, and the price filter reads both. Rewriting stored rows to the new form would let the old form be dropped, but pasted links would also need converting or they would stop being filtered. It was left out when the change was written, to avoid editing the database. Roughly several files.",
+      "severity": "minor",
+      "classification": "new",
+      "sources": [
+        "cleanup"
+      ],
+      "location": {
+        "file": "src/server/recipes/trademe.ts",
+        "line": 593
+      },
+      "evidence": {
+        "kind": "reasoning",
+        "detail": "rootMarketplacePriceCeiling falls back from the fragment value to the price_max query parameter."
+      },
+      "status": "deferred",
+      "resolution": {
+        "decidedBy": "user",
+        "note": "The fallback works today and removing it means rewriting stored data and pasted links"
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "sessionId": "2adf92b3-da9f-45c3-947f-1f276488c41a",
+      "timestamp": "2026-12-02T07:13:40.970Z",
+      "branch": "fix/trademe-root-search-redirect",
+      "userText": "yes",
+      "precedingAssistantText": "s** are unchanged.\n\nThe fragment was needed because simply dropping `price_max` would have switched off the price filter for new searches. It also keeps searches with different limits from sharing cached results.\n\n**Evidence.** Before each fix, the new tests failed:\n\n- Redirect: 2 failed, 156 passed (`promise resolved \"{ listings: [], …(2) }\" instead of rejecting`).\n- Links: 6 failed, 158 passed.\n\n**Not verified**\n\n- I never reproduced the redirect, so these changes guard against what you saw on your phone and aren't a proven cure.\n- The redirect check relies on the home page's API request having no `search_string`, as you described. I simulated that in tests.\n- I haven't run the new code against TradeMe, or checked what happens if you open a `#maxPrice` link by hand on your phone.\n- Opening an older saved link by hand could still redirect.\n\n`★ Insight ─────────────────────────────────────`\n- The probe and saved searches now [load their first page through one function](src/server/recipes/trademe.ts#L464-L475), so removing `price_max` and rejecting redirects can't drift apart.\n- The redirect check applies only to root searches. That's the only kind where a redirect was seen and where I confirmed the live API request repeats `search_string`.\n`─────────────────────────────────────────────────`\n\nMay I run one live check of the new code, a root discovery link with a price limit, loaded through the real search function? Or I can push and open a PR if you'd rather check it yourself."
+    },
+    {
+      "sessionId": "2adf92b3-da9f-45c3-947f-1f276488c41a",
+      "timestamp": "2026-12-02T07:19:21.044Z",
+      "branch": "fix/trademe-root-search-redirect",
+      "userText": "/prep-for-pr",
+      "precedingAssistantText": "**The live search passed.** It completed with no redirect error, and the price filter held across both pages.\n\n```\nsaved link:  ...&condition=used#maxPrice=100\nloaded link: ...&condition=used\n{\"type\":\"progress\",\"phase\":\"counted\",\"totalResults\":107,\"totalPages\":2}\n{\"type\":\"complete\"}\n{\"listings\":46,\"withoutPrice\":0,\"highestPrice\":100,\"overCeiling\":0}\n```\n\n- **Pages:** there were two, not the five I predicted, because TradeMe returns 56 results a page rather than the 22 I assumed.\n- **Count:** `TotalCount` was 107, the same as in the first check.\n- **Filter:** 46 listings came through, none over $100, and the \"Price Max $100\" chip was present.\n\nThis run didn't show the redirect rejection, since TradeMe didn't redirect, so that part is covered only by tests. I also didn't check the app's screens or open a `#maxPrice` link by hand.\n\nShall I push `fix/trademe-root-search-redirect` and open a PR?"
+    },
+    {
+      "sessionId": "2adf92b3-da9f-45c3-947f-1f276488c41a",
+      "timestamp": "2026-12-02T07:19:49.324Z",
+      "branch": "fix/trademe-root-search-redirect",
+      "userText": "/branch-review quick",
+      "precedingAssistantText": "Written for: reviewers of the pull request.\n\nThe PR is open and ready for review: https://github.com/deanoemcke/sifty/pull/76\n\nIt comes from `fix/trademe-root-search-redirect`, the branch created earlier for this fix, and targets `main`. It states plainly that the redirect was never reproduced here, so no reviewer takes it as a proven cure."
+    },
+    {
+      "sessionId": "2adf92b3-da9f-45c3-947f-1f276488c41a",
+      "timestamp": "2026-12-02T07:20:25.496Z",
+      "branch": "fix/trademe-root-search-redirect",
+      "userText": "go",
+      "precedingAssistantText": "Branch: fix/trademe-root-search-redirect\nAgainst origin/main: 2 ahead, 0 behind.\n\nPR #76: fix: guard TradeMe root searches against a home page redirect\nStatus: open, ready for review, review: none\n\nNo lighter review suggested: 2 files, 274 lines changed. Say \"quick\" or \"inline\" to use one anyway.\n\nYou asked for quick, so I'll use it, although the 274 changed lines are why a lighter mode wasn't suggested.\n\nShall I start a **quick** review of this branch, with two reviewers and the `/simplify` pre-pass off? Reply \"go\" to accept, or \"full\" for the full review."
+    }
+  ]
+}
