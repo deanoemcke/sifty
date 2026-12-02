@@ -215,7 +215,6 @@ function makeFailingRecipeWithReason(recipeName: string, reason: string): Recipe
   };
 }
 
-// A TradeMe page that was redirected: its search API request carries no query.
 function makeRedirectedTrademePage(): Page {
   let handleResponse: (response: unknown) => void = () => {};
   return {

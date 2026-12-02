@@ -110,13 +110,10 @@ const {
 
   const loadedUrls: string[] = [];
 
-  // The live search API request carries the loaded page's own query string.
   function searchApiUrlFor(pageUrl: string) {
     return `https://api.trademe.co.nz/v1/search/general.json${new URL(pageUrl).search}`;
   }
 
-  // Models TradeMe redirecting a search to the home page, whose API request
-  // carries none of the original query.
   function redirectedToHomePage(data: unknown) {
     return { __redirectedData: data };
   }

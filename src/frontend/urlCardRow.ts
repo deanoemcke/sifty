@@ -114,9 +114,8 @@ export function renderUrlRowMode(card: UrlCard): void {
     !data.isEditing &&
     (data.searchStatus !== 'idle' || data.wasCancelled || data.searchedUrl !== '');
   card.dom.input.readOnly = !data.isEditing && data.searchedUrl !== '';
-  // The recipe check also keeps half-typed text away from URL parsing.
-  card.dom.linkElement.href =
-    recipeIdForUrl(url) === RecipeId.Trademe ? toLoadableSearchUrl(url) : url;
+  const isParseableTrademeUrl = recipeIdForUrl(url) === RecipeId.Trademe;
+  card.dom.linkElement.href = isParseableTrademeUrl ? toLoadableSearchUrl(url) : url;
   card.dom.linkElement.textContent = url;
   card.dom.linkElement.classList.toggle('hidden', !showLink);
   card.dom.input.classList.toggle('hidden', showLink);

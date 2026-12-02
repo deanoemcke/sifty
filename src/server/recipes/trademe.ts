@@ -16,6 +16,7 @@ import type {
 import { requirePattern } from '../../lib/recipes/metadata';
 import {
   isRootMarketplaceSearchUrl,
+  ROOT_MARKETPLACE_SEARCH_PATH,
   toLoadableSearchUrl,
 } from '../../lib/recipes/trademeSearchUrl';
 import { hashFingerprintParts } from '../alerts';
@@ -447,8 +448,6 @@ function waitForSearchApiResponseAsync(page: Page): {
   };
 }
 
-// TradeMe can redirect a root search to the home page, whose results would
-// otherwise be accepted as the search's own.
 export function isRedirectedSearchResponse(searchUrl: string, apiRequestUrl: string): boolean {
   return (
     isRootMarketplaceSearchUrl(searchUrl) &&
@@ -566,7 +565,7 @@ export function readFragmentPriceCeiling(searchUrl: string): string | null {
 
 // A categoryless sibling of buildTrademeUrl for the discover root-search probe —
 // passing an empty slug through buildTrademeUrl would build a broken
-// `.../a/marketplace//search`, so this builds the bare `/a/marketplace/search` path directly.
+// `.../a/marketplace//search`, so this builds the bare root search path directly.
 export function buildRootMarketplaceSearchUrl(
   searchString: string,
   maxPrice: number,
@@ -581,7 +580,7 @@ export function buildRootMarketplaceSearchUrl(
     params.set('shipping_method', 'pickup');
   }
   if (condition) params.set('condition', condition);
-  const url = new URL('https://www.trademe.co.nz/a/marketplace/search');
+  const url = new URL(ROOT_MARKETPLACE_SEARCH_PATH, TRADEME_BASE);
   url.search = params.toString();
   if (maxPrice > 0) {
     url.hash = new URLSearchParams({ [PRICE_CEILING_FRAGMENT_KEY]: String(maxPrice) }).toString();
@@ -591,13 +590,11 @@ export function buildRootMarketplaceSearchUrl(
 
 // TradeMe's categoryless "general" search API silently ignores price_max
 // (live-verified against production: a $200 max returned listings up to
-// $3,000), while its category-scoped search enforces it correctly, so only a
-// root search is filtered here. Searches saved before the fragment was
-// introduced still carry price_max. Null means no filtering is applied.
+// $3,000), while its category-scoped search enforces it correctly.
 function rootMarketplacePriceCeiling(searchUrl: string): number | null {
   if (!isRootMarketplaceSearchUrl(searchUrl)) return null;
-  const raw =
-    readFragmentPriceCeiling(searchUrl) ?? new URL(searchUrl).searchParams.get('price_max');
+  const priceMaxFromEarlierSavedLink = new URL(searchUrl).searchParams.get('price_max');
+  const raw = readFragmentPriceCeiling(searchUrl) ?? priceMaxFromEarlierSavedLink;
   const parsed = raw ? Number(raw) : Number.NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
